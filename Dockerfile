@@ -2,7 +2,7 @@ FROM nvidia/cuda:12.8.1-devel-ubuntu24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG BUILD_JOBS=2
-ARG CUDA_ARCH=75
+ARG CUDA_ARCH=89
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -29,10 +29,10 @@ ENTRYPOINT ["/opt/llama.cpp/build/bin/llama-server"]
 CMD ["--model", "/models/LFM3-1.7B-Q4_K_M.gguf", \
      "--lora", "/models/LFM3-1.7B-harbor-opencode-lora-F16.gguf", \
      "--n-gpu-layers", "99", \
-     "--ctx-size", "16384", \
+     "--ctx-size", "32768", \
      "--parallel", "1", \
-     "--slot-save-path", "/kv-cache", \
      "--cache-type-k", "q8_0", \
      "--cache-type-v", "q8_0", \
+     "--metrics", \
      "--host", "0.0.0.0", \
      "--port", "8080"]

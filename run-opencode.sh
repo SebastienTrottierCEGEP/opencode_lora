@@ -11,20 +11,15 @@ readonly ADAPTER_REVISION="d8b61724660b96ff9033be6393b16b3404d00fc8"
 readonly ADAPTER_FILE="LFM3-1.7B-harbor-opencode-lora-F16.gguf"
 readonly ADAPTER_SHA256="5bd0ad64448be4eb52b8bd328955af5ae000903a39284f36927d9a6fc89ab517"
 readonly SERVER_PORT="8080"
-readonly CONTEXT_SIZE="16384"
+readonly CONTEXT_SIZE="32768"
 readonly BUILD_BACKEND="${BUILD_BACKEND:-docker}"
-readonly CUDA_ARCH="${CUDA_ARCH:-75}"
+readonly CUDA_ARCH="${CUDA_ARCH:-89}"
 readonly IMAGE_TAG="${LLAMA_CPP_IMAGE:-opencode-lora-llama-server:local}"
 readonly CONTAINER_NAME="opencode-lora-$BASHPID"
 
 cache_base="${XDG_CACHE_HOME:-${HOME:?HOME must be set}/.cache}"
 readonly CACHE_ROOT="${OPENCODE_LORA_CACHE:-$cache_base/opencode-lora}"
 readonly MODEL_DIR="$CACHE_ROOT/models"
-readonly KV_CACHE_DIR="$CACHE_ROOT/kv-cache"
-readonly KV_SNAPSHOT_NAME="opencode-slot-0.bin"
-readonly KV_PENDING_NAME="opencode-slot-0.pending.bin"
-readonly KV_SNAPSHOT="$KV_CACHE_DIR/$KV_SNAPSHOT_NAME"
-readonly KV_PENDING="$KV_CACHE_DIR/$KV_PENDING_NAME"
 readonly LLAMA_CPP_DIR="$CACHE_ROOT/llama.cpp"
 readonly BUILD_DIR="$LLAMA_CPP_DIR/build-cuda"
 readonly SERVER_BIN="$BUILD_DIR/bin/llama-server"
@@ -73,7 +68,7 @@ build_jobs="${BUILD_JOBS:-2}"
 [[ "$build_jobs" =~ ^[1-9][0-9]*$ ]] || die "BUILD_JOBS must be a positive integer."
 [[ "$CUDA_ARCH" =~ ^[0-9]{2,3}$ ]] || die "CUDA_ARCH must be a CUDA compute capability number such as 75."
 
-mkdir -p -- "$MODEL_DIR" "$KV_CACHE_DIR" "$CACHE_ROOT"
+mkdir -p -- "$MODEL_DIR" "$CACHE_ROOT"
 
 download_verified() {
   local repository="$1"
@@ -142,7 +137,6 @@ if [[ "$BUILD_BACKEND" == "docker" ]]; then
     --gpus all \
     --publish "127.0.0.1:$SERVER_PORT:$SERVER_PORT" \
     --mount "type=bind,source=$MODEL_DIR,target=/models,readonly" \
-    --mount "type=bind,source=$KV_CACHE_DIR,target=/kv-cache" \
     "$IMAGE_TAG" \
     >"$SERVER_LOG" 2>&1 &
 else
@@ -152,9 +146,9 @@ else
     --n-gpu-layers 99 \
     --ctx-size "$CONTEXT_SIZE" \
     --parallel 1 \
-    --slot-save-path "$KV_CACHE_DIR" \
     --cache-type-k q8_0 \
     --cache-type-v q8_0 \
+    --metrics \
     --host 127.0.0.1 \
     --port "$SERVER_PORT" \
     >"$SERVER_LOG" 2>&1 &
@@ -162,30 +156,6 @@ fi
 server_pid=$!
 
 cleanup() {
-  if curl --silent --fail \
-    --request POST \
-    --header 'Content-Type: application/json' \
-    --data "{\"filename\":\"$KV_PENDING_NAME\"}" \
-    "http://127.0.0.1:$SERVER_PORT/slots/0?action=save" \
-    >"$KV_CACHE_DIR/save-response.json"; then
-    saved_tokens=$(sed -n 's/.*"n_saved":[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
-      "$KV_CACHE_DIR/save-response.json")
-    if [[ "$saved_tokens" =~ ^[1-9][0-9]*$ && -f "$KV_PENDING" ]]; then
-      if mv -f -- "$KV_PENDING" "$KV_SNAPSHOT"; then
-        printf 'Saved %s KV tokens to %s\n' "$saved_tokens" "$KV_SNAPSHOT"
-      else
-        printf 'Warning: failed to promote the new KV snapshot; keeping any previous snapshot.\n' >&2
-        rm -f -- "$KV_PENDING"
-      fi
-    else
-      printf 'No reusable KV tokens to save; retaining any previous snapshot.\n'
-      rm -f -- "$KV_PENDING"
-    fi
-    rm -f -- "$KV_CACHE_DIR/save-response.json"
-  else
-    printf 'Warning: failed to save the KV cache before shutdown; the next run will start without a new snapshot.\n' >&2
-    rm -f -- "$KV_PENDING" "$KV_CACHE_DIR/save-response.json"
-  fi
   if [[ "$BUILD_BACKEND" == "docker" ]]; then
     docker stop --time 10 "$CONTAINER_NAME" >/dev/null 2>&1 || true
   fi
@@ -211,27 +181,6 @@ until curl --silent --fail "http://127.0.0.1:$SERVER_PORT/health" >/dev/null; do
   fi
   sleep 1
 done
-
-if [[ -f "$KV_SNAPSHOT" ]]; then
-  printf 'Restoring saved KV cache from %s\n' "$KV_SNAPSHOT"
-  if restore_response=$(curl --fail --silent --show-error \
-    --request POST \
-    --header 'Content-Type: application/json' \
-    --data "{\"filename\":\"$KV_SNAPSHOT_NAME\"}" \
-    "http://127.0.0.1:$SERVER_PORT/slots/0?action=restore"); then
-    restored_tokens=$(printf '%s' "$restore_response" |
-      sed -n 's/.*"n_restored":[[:space:]]*\([0-9][0-9]*\).*/\1/p')
-    if [[ "$restored_tokens" =~ ^[1-9][0-9]*$ ]]; then
-      printf 'Restored %s KV tokens from the previous run\n' "$restored_tokens"
-    else
-      printf 'Warning: server did not restore any KV tokens; starting with an empty cache. Response: %s\n' \
-        "$restore_response" >&2
-    fi
-  else
-    printf 'Warning: could not restore the saved KV cache; starting with an empty cache. Check model/build compatibility or remove %s.\n' \
-      "$KV_SNAPSHOT" >&2
-  fi
-fi
 
 printf 'llama-server is ready. Launching OpenCode in %s\n' "$PROJECT_DIR"
 opencode "$PROJECT_DIR"

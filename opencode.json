@@ -12,7 +12,7 @@
         "lfm3-opencode": {
           "name": "LFM3-1.7B OpenCode Adapter",
           "limit": {
-            "context": 16384,
+            "context": 32768,
             "output": 4096
           }
         }
